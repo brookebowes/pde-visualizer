@@ -1,0 +1,8 @@
+.default-color0.chart-series-line {
+    -fx-stroke-width: 2px;
+}
+
+.default-color1.chart-series-line {
+    -fx-stroke-width: 2px;
+    -fx-stroke-dash-array: 10 6;
+}

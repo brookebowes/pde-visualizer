@@ -13,7 +13,11 @@ import javafx.scene.control.Label;
 import javafx.scene.control.Slider;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
+
+import java.util.function.DoubleUnaryOperator;
 
 public class App extends Application {
 
@@ -22,12 +26,19 @@ public class App extends Application {
     private static final double DX = L / (NX - 1);
     private static final double DT = 0.4 * DX * DX;   // stable for k up to 1.0
     private static final int STEPS_PER_FRAME = 50;
+    private static final int MAX_TERMS = 200;
+    private static final int TERMS = 50;
+    private static final DoubleUnaryOperator INITIAL = x -> 4 * x * (L - x) / (L * L);
 
     private final double[] xs = new double[NX];
     private HeatSolver solver;
+    private FourierSolution exact;
     private XYChart.Series<Number, Number> numericSeries;
+    private XYChart.Series<Number, Number> exactSeries;
+    private XYChart.Series<Number, Number> errorSeries;
     private Slider kSlider;
     private Label timeLabel;
+    private Label errorLabel;
     private boolean running = true;
 
     @Override
@@ -36,23 +47,21 @@ public class App extends Application {
             xs[i] = i * DX;
         }
 
-        NumberAxis xAxis = new NumberAxis(0, L, 0.1);
-        xAxis.setLabel("x");
-        xAxis.setAnimated(false);
-        NumberAxis yAxis = new NumberAxis(-0.2, 1.2, 0.2);
-        yAxis.setLabel("u(x, t)");
-        yAxis.setAnimated(false);
+        NumberAxis mainY = new NumberAxis(-0.2, 1.2, 0.2);
+        mainY.setLabel("u(x, t)");
+        LineChart<Number, Number> mainChart = makeChart(mainY);
+        numericSeries = makeSeries("Numerical (finite differences)");
+        exactSeries = makeSeries("Exact (Fourier series)");
+        mainChart.getData().add(numericSeries);
+        mainChart.getData().add(exactSeries);
 
-        LineChart<Number, Number> chart = new LineChart<>(xAxis, yAxis);
-        chart.setCreateSymbols(false);
-        chart.setAnimated(false);
-
-        numericSeries = new XYChart.Series<>();
-        numericSeries.setName("Numerical (finite differences)");
-        for (int i = 0; i < NX; i++) {
-            numericSeries.getData().add(new XYChart.Data<Number, Number>(xs[i], 0.0));
-        }
-        chart.getData().add(numericSeries);
+        NumberAxis errorY = new NumberAxis();
+        errorY.setLabel("numerical - exact");
+        LineChart<Number, Number> errorChart = makeChart(errorY);
+        errorSeries = makeSeries("Error");
+        errorChart.getData().add(errorSeries);
+        errorChart.setLegendVisible(false);
+        errorChart.setPrefHeight(220);
 
         kSlider = new Slider(0.05, 1.0, 0.5);
         kSlider.setPrefWidth(180);
@@ -61,6 +70,7 @@ public class App extends Application {
         kSlider.valueProperty().addListener((obs, oldValue, newValue) -> restart());
 
         timeLabel = new Label("t = 0.000");
+        errorLabel = new Label("max error = 0");
         Button playButton = new Button("Pause");
         playButton.setOnAction(e -> {
             running = !running;
@@ -69,13 +79,16 @@ public class App extends Application {
         Button resetButton = new Button("Reset");
         resetButton.setOnAction(e -> restart());
 
-        HBox controls = new HBox(12, playButton, resetButton, kLabel, kSlider, timeLabel);
+        HBox controls = new HBox(12, playButton, resetButton, kLabel, kSlider, timeLabel, errorLabel);
         controls.setPadding(new Insets(10));
 
+        VBox charts = new VBox(mainChart, errorChart);
+        VBox.setVgrow(mainChart, Priority.ALWAYS);
         BorderPane root = new BorderPane();
-        root.setCenter(chart);
+        root.setCenter(charts);
         root.setBottom(controls);
 
+        exact = new FourierSolution(FourierSolution.Type.HEAT, kSlider.getValue(), L, MAX_TERMS, INITIAL);
         restart();
 
         new AnimationTimer() {
@@ -85,28 +98,59 @@ public class App extends Application {
                     for (int n = 0; n < STEPS_PER_FRAME; n++) {
                         solver.step();
                     }
-                    updateChart();
+                    updateCharts();
                 }
             }
         }.start();
 
+        Scene scene = new Scene(root, 1000, 800);
+        scene.getStylesheets().add(getClass().getResource("/style.css").toExternalForm());
         stage.setTitle("PDE Visualizer");
-        stage.setScene(new Scene(root, 900, 600));
+        stage.setScene(scene);
         stage.show();
     }
 
-    private void restart() {
-        solver = new HeatSolver(kSlider.getValue(), L, NX, DT);
-        solver.setInitialCondition(x -> Math.sin(Math.PI * x / L));
-        updateChart();
+    private LineChart<Number, Number> makeChart(NumberAxis yAxis) {
+        NumberAxis xAxis = new NumberAxis(0, L, 0.1);
+        xAxis.setLabel("x");
+        xAxis.setAnimated(false);
+        yAxis.setAnimated(false);
+        LineChart<Number, Number> chart = new LineChart<>(xAxis, yAxis);
+        chart.setCreateSymbols(false);
+        chart.setAnimated(false);
+        return chart;
     }
 
-    private void updateChart() {
-        double[] u = solver.getU();
+    private XYChart.Series<Number, Number> makeSeries(String name) {
+        XYChart.Series<Number, Number> series = new XYChart.Series<>();
+        series.setName(name);
         for (int i = 0; i < NX; i++) {
-            numericSeries.getData().get(i).setYValue(u[i]);
+            series.getData().add(new XYChart.Data<Number, Number>(xs[i], 0.0));
         }
-        timeLabel.setText(String.format("t = %.3f", solver.getTime()));
+        return series;
+    }
+
+    private void restart() {
+        double k = kSlider.getValue();
+        solver = new HeatSolver(k, L, NX, DT);
+        solver.setInitialCondition(INITIAL);
+        exact.setParameter(k);
+        updateCharts();
+    }
+
+    private void updateCharts() {
+        double t = solver.getTime();
+        double[] u = solver.getU();
+        double maxError = 0.0;
+        for (int i = 0; i < NX; i++) {
+            double ue = exact.evaluate(xs[i], t, TERMS);
+            numericSeries.getData().get(i).setYValue(u[i]);
+            exactSeries.getData().get(i).setYValue(ue);
+            errorSeries.getData().get(i).setYValue(u[i] - ue);
+            maxError = Math.max(maxError, Math.abs(u[i] - ue));
+        }
+        timeLabel.setText(String.format("t = %.3f", t));
+        errorLabel.setText(String.format("max error = %.2e", maxError));
     }
 
     public static void main(String[] args) {
