@@ -2,7 +2,7 @@ package pde;
 
 import java.util.function.DoubleUnaryOperator;
 
-public class HeatSolver {
+public class HeatSolver implements Solver {
     private final double k;    // diffusion constant
     private final double L;    // rod length
     private final int nx;      // number of grid points
